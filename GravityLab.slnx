@@ -2,5 +2,5 @@
   <Configurations>
     <Platform Name="x64" />
   </Configurations>
-  <Project Path="GravityLab.vcxproj" />
+  <Project Path="GravityLab.vcxproj" Id="61b40162-605f-4d0f-bca4-3e9c02242c37" />
 </Solution>

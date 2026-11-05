@@ -2,19 +2,17 @@
 
 ![Screenshot](screenshot.png)
 
-**Interface update:** This project uses the shared modern WinAPI interface: flat themed controls, scrollable settings and keyboard navigation. See [Modern UI](../../MODERN_UI.md). Simulation shortcuts apply when the 3D canvas has focus; focused controls use their native keys.
+The settings column uses native Windows controls with flat themed painting, scrolling and keyboard navigation (`ModernUI.hpp`). Simulation shortcuts apply when the 3D canvas has focus; focused controls use their native keys.
 
 A native Windows laboratory for **mutual gravitation in three spatial dimensions**. OpenGL compute shaders evaluate every body–body interaction, integrate motion, construct orbit trails, and reduce conservation diagnostics. A perspective camera makes the spatial structure visible. The application uses C++23, WinAPI/WGL and OpenGL 4.3 Core, with no third-party dependencies, downloaded assets, or external shader files.
 
 ## Build and run
 
 1. Install **Visual Studio 2026**, **Desktop development with C++**, **MSVC v145**, and a Windows SDK.
-2. Open `GravityLab3D.sln` in the distribution root. Select **Release | x64**, build and run `05_GravityLab`.
-3. Alternatively, run `./BuildGravity3D.ps1` from PowerShell. The executable is `bin/x64/Release/05_GravityLab.exe`. Add `-Configuration Debug` to build Debug.
+2. Open `GravityLab.slnx`, select **Release | x64**, build and run `GravityLab`.
+3. Alternatively, run `./Build.ps1` from PowerShell. The executable is `bin/x64/Release/GravityLab.exe`. Add `-Configuration Debug` to build Debug.
 
-The complete collection also builds this project through `PhysicsLab.sln`. The standalone solution does not reference `PhysicsCore` or any other lab. The historical `Simulation.cpp` in the collection is retained only for legacy CPU regression tests; it is not compiled into this application or included in the standalone archive.
-
-Both configurations target x64 and use the static Microsoft C++ runtime. The tested compiler is MSVC 14.51.36231, using `/std:c++23preview` for C++23. Runtime requirements are Windows, an interactive desktop, and a graphics driver supporting **OpenGL 4.3 Core and compute shaders**. The application explicitly requests that context and reports initialization or shader errors instead of falling back to CPU simulation. Minimum window size is 1080 × 1000 physical pixels; a 1080p or larger desktop is recommended.
+Both configurations target x64, use the static Microsoft C++ runtime and compile at warning level 4. The tested compiler is MSVC 14.51, using `/std:c++23preview` for C++23. Runtime requirements are Windows, an interactive desktop, and a graphics driver supporting **OpenGL 4.3 Core and compute shaders**. The application explicitly requests that context and reports initialization or shader errors instead of falling back to CPU simulation. The minimum window size is 1080 × 760 physical pixels; the default is 1360 × 1000, suitable for a 1080p or larger desktop.
 
 ## Experiments
 
@@ -90,7 +88,7 @@ substeps = max(ceil(timeScale × baseSubsteps), ceil(timeScale / (60 tau)))
 h        = timeScale / (60 substeps)
 ```
 
-This is a heuristic, not a local error estimate or an unconditional stability guarantee. Collective collapse, very long integrations or changed time settings can increase drift. Use more substeps and monitor diagnostics. The UI schedules nominal 60 Hz ticks without accumulating an unlimited backlog; slow hardware slows simulated time relative to wall time. Increasing time scale may increase work rather than make execution faster.
+This is a heuristic, not a local error estimate or an unconditional stability guarantee. Collective collapse, very long integrations or changed time settings can increase drift. Use more substeps and monitor diagnostics. The main loop accumulates real time and runs one tick per elapsed 1/60 s, at most one tick per rendered frame, so simulated time follows wall-clock time on any refresh rate without accumulating an unlimited backlog; slow hardware slows simulated time relative to wall time. Increasing time scale may increase work rather than make execution faster.
 
 The cursor attractor adds `M d / (|d|² + max(epsilon, 0.12)²)^(3/2)`. It is an external source with no reaction force on a simulated body and can change energy, momentum and angular momentum. The HUD retains **EXTERNAL FORCING USED** after release until reset. Potential energy includes only internal body–body interactions; drift after external forcing is not an integrator-error measurement.
 
@@ -100,14 +98,14 @@ The cursor attractor adds `M d / (|d|² + max(epsilon, 0.12)²)^(3/2)`. It is an
 
 | Stage | GPU operation |
 |---|---|
-| Force | Direct all-pairs `O(N²)` calculation. Workgroups of 128 load source bodies into shared-memory tiles and use compensated FP32 accumulation. Incomplete workgroups still reach every shared-memory barrier. |
+| Force | Direct all-pairs `O(N²)` calculation. Workgroups of 128 load source bodies into shared-memory tiles and use compensated FP32 accumulation. Incomplete workgroups still reach every shared-memory barrier. The acceleration left by the last kick is reused at the start of the next tick; it is only re-evaluated when the cursor attractor changed. |
 | Drift and kick | Separate dispatches update positions and velocities. Storage barriers separate integration and force evaluation. |
 | Initial cluster scaling | Rescale velocities using GPU-reduced kinetic and potential energy. |
 | Diagnostics | Workgroup and final reductions calculate energy, linear/angular momentum, center of mass, bounds and invalid-value counts. |
 | Trajectories | A GPU ring records up to 128 selected bodies across 256 ticks. A compute pass constructs chronological line segments and the attractor marker. A single step also records one sample. |
 | Rendering | GPU position, velocity and acceleration buffers become vertex attributes. Computed trail vertices are rendered directly after a vertex-attribute memory barrier. |
 
-Rendering does not require vertex-stage SSBO support beyond the OpenGL 4.3 minimum. Live CPU work consists of WinAPI events, initial-condition generation, camera matrices, dispatch orchestration and an **80-byte diagnostic readback** roughly twice per second. Initialization, reset and Fit view also read diagnostics. Ordinary integration performs no full-state CPU readback and no CPU force evaluation. Full readback is restricted to CSV export and verification. The double-precision CPU oracle runs only in `--gpu-test`.
+Rendering does not require vertex-stage SSBO support beyond the OpenGL 4.3 minimum. Two `std140` uniform blocks carry the parameters: `Params` (counts, trail ring state, timestep, softening, attractor and display settings; 80 bytes) and `View` (camera matrices; 128 bytes), mirrored by `gravity::Params` and `gravity::ViewParams` in `Model.hpp` and uploaded once per tick and once per frame. Live CPU work consists of WinAPI events, initial-condition generation, camera matrices, dispatch orchestration and an **80-byte diagnostic readback** roughly twice per second. Initialization, reset and Fit view also read diagnostics. Ordinary integration performs no full-state CPU readback and no CPU force evaluation. Full readback is restricted to CSV export.
 
 The GPU timer reports the latest completed simulation tick, including trajectory and diagnostic compute passes but excluding drawing and CPU readback. It is asynchronous, may lag, and initially displays zero until a result is available. Reset clears it. Direct summation is intended for the supplied counts, not million-body simulations; there is no Barnes–Hut tree or fast multipole method.
 
@@ -123,20 +121,6 @@ angular drift  = |L - L0| / (sum(i) m_i |v_i0| × initial maximum radius)
 
 Small denominator floors handle stationary initial states. Energy drift is shown as a percentage; momentum/angular drift are dimensionless. Energy uses `K0 + |U0|`, not the possibly near-zero signed total energy. Invalid values pause the application at the next status update and request reset. FP32 diagnostic sums do not have exact last-digit conservation.
 
-## Verification
-
-Build Release, then run `./TestGravity3D.ps1`. It creates a real OpenGL context, exercises production kernels, and writes `ValidationGravity3D/Gravity3D-tests.txt`, framebuffer captures and a sample CSV. Failure returns a nonzero exit code; the script requires a fresh `ALL PASSED` report. Test and smoke modes briefly open their own window without activating it and need a working interactive graphics session.
-
-Coverage includes:
-
-- Independent double-precision forces, potentials, energy and trajectories at 129 and 257 bodies, including partial workgroups.
-- An analytic inclined softened binary, second-order convergence, two-period conservation and time reversal.
-- One-body free flight, coincident softened bodies, self-energy exclusion and chronological trail-ring wraparound.
-- GPU cluster energy-ratio scaling, deterministic resets, all four 3D scenes over 240 ticks, and 4,096/8,192 bodies at minimum softening and maximum time scale.
-- External-force warnings, ray-plane placement, pointer release, native controls, color/trail rendering, camera projection, CSV export and the OpenGL error state.
-
-`--smoke` performs a 180-frame default-scene integration/rendering check and writes `Lab05_smoke.txt` and `Lab05.bmp` in the current working directory. Checks do not exhaustively cover every possible encounter or manual save-dialog interaction. See `ValidationGravity3D/VALIDATION.md` for measured results and hardware coverage.
-
 ## Scope and references
 
 This is an educational simulation of softened Newtonian point masses, not a calibrated astronomical prediction package. It does not model general relativity, cosmological expansion, radiation, gas, stellar evolution or collisions. Spatial motion is unbounded; camera clipping and zoom limits affect only visibility.
@@ -151,9 +135,14 @@ Reading references, not dependencies or bundled source code:
 
 | File | Responsibility |
 |---|---|
-| `Gravity3D.cpp` | GPU resource ownership, orchestration, native UI, interaction, CSV/capture and verification. |
-| `GravityShaders.hpp` | Compute kernels and point/line rendering shaders. |
-| `InitialConditions.hpp` | Seeded scenes, mass-centering and analytic binary test state. |
-| `Math3D.hpp` | Vector/matrix types and perspective camera. |
-| `GpuApi.hpp` | WGL context, explicit GL loading and shader diagnostics. |
-| `05_GravityLab.vcxproj` | Visual Studio 2026 C++23 project. |
+| `Main.cpp` | Entry point and the fixed-timestep main loop. |
+| `App.hpp` / `App.cpp` | Native window, settings panel, camera and attractor interaction, status line and CSV dialog. |
+| `Simulation.hpp` | GPU resource ownership, integration, trails, diagnostics, uniform blocks, rendering and export. |
+| `Model.hpp` | Model constants, `Settings`, `Metrics`, the uniform-block structs and the body state container. |
+| `GravityShaders.hpp` | GLSL chunks: compute kernels and point/line rendering shaders. |
+| `InitialConditions.hpp` | Seeded scenes and mass-centering. |
+| `Math3D.hpp` | Vector/matrix types and the orbiting perspective camera. |
+| `GpuApi.hpp` | WGL context, the OpenGL 4.3 entry points and enumerants the lab uses, program building. |
+| `ModernUI.hpp` | Flat themed painting and scrolling for the native settings controls. |
+| `GravityLab.vcxproj` / `Common.props` | Visual Studio 2026 C++23 project and shared compiler settings. |
+| `Build.ps1` | Command-line build script. |
